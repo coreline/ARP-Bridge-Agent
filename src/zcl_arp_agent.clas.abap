@@ -22,6 +22,10 @@ CLASS ZCL_ARP_AGENT IMPLEMENTATION.
 * +--------------------------------------------------------------------------------------</SIGNATURE>
   METHOD if_http_extension~handle_request.
     DATA: lv_action   TYPE string,
+          lv_target_path TYPE string,
+          lv_target_uri TYPE string,
+          lo_adt_application TYPE REF TO if_adt_rest_rfc_application,
+          lo_http_extension TYPE REF TO if_http_extension,
           lv_json     TYPE string,
           lv_arp_id   TYPE string,
           lv_identity TYPE string,
@@ -29,6 +33,58 @@ CLASS ZCL_ARP_AGENT IMPLEMENTATION.
           lv_html     TYPE string.
 
     lv_action = server->request->get_form_field( name = 'action' ).
+
+    " ADT-Gateway: execute ADT resources through the ARP ICF service.
+    " The browser agent sends the original ADT URI in this header so that
+    " the request is dispatched here instead of to /sap/bc/adt.
+    lv_target_path = server->request->get_header_field( name = 'X-ARP-Target-Path' ).
+
+    IF lv_target_path IS NOT INITIAL.
+      SPLIT lv_target_path AT '?' INTO lv_target_uri DATA(lv_query_string).
+      IF strlen( lv_target_uri ) < 11 OR
+         lv_target_uri(11) <> '/sap/bc/adt' OR
+         ( strlen( lv_target_uri ) > 11 AND lv_target_uri+11(1) <> '/' ) OR
+         lv_target_uri CS '\\' OR
+         lv_target_uri CS cl_abap_char_utilities=>cr_lf.
+        server->response->set_status( code = 400 reason = 'Invalid ADT path' ).
+        server->response->set_content_type( content_type = 'text/plain; charset=utf-8' ).
+        server->response->set_cdata( data = 'Invalid ARP target path' ).
+        RETURN.
+      ENDIF.
+
+      TRY.
+          cl_adt_res_app_access=>get_application_resource(
+            EXPORTING
+              p_uri = lv_target_uri
+            IMPORTING
+              p_rfc_rest_appl = lo_adt_application ).
+
+          IF lo_adt_application IS NOT BOUND.
+            server->response->set_status( code = 404 reason = 'ADT resource not found' ).
+            RETURN.
+          ENDIF.
+
+          lo_http_extension ?= lo_adt_application.
+
+          "The ADT application expects its own URI as the request path.
+          server->request->set_header_field(
+            name = if_http_header_fields_sap=>path
+            value = lv_target_uri ).
+          server->request->set_header_field(
+            name = if_http_header_fields_sap=>request_uri
+            value = lv_target_path ).
+          server->request->set_header_field(
+            name = if_http_header_fields_sap=>script_name
+            value = lo_adt_application->get_static_uri_path( ) ).
+
+          lo_http_extension->handle_request( server ).
+        CATCH cx_root.
+          server->response->set_status( code = 500 reason = 'ARP ADT dispatch failed' ).
+          server->response->set_content_type( content_type = 'text/plain; charset=utf-8' ).
+          server->response->set_cdata( data = 'Unable to dispatch ADT request through ARP service' ).
+      ENDTRY.
+      RETURN.
+    ENDIF.
 
     IF lv_action = 'health'.
       lv_json = '{"status":"ok","agent":"ARP"}'.
