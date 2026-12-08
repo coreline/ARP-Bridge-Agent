@@ -6,8 +6,10 @@ CLASS zcl_arp_agent DEFINITION
   PUBLIC SECTION.
     INTERFACES if_http_extension.
 
-  PRIVATE SECTION.
-    CONSTANTS gc_relay_host TYPE string VALUE 'arp.abap4.ru'.
+private section.
+
+  constants GC_RELAY_HOST type STRING value 'arp.abap4.ru' ##NO_TEXT.
+  class-data GV_STATEFUL type ABAP_BOOL value SPACE ##NO_TEXT.
 ENDCLASS.
 
 
@@ -32,6 +34,13 @@ CLASS ZCL_ARP_AGENT IMPLEMENTATION.
           lv_hash            TYPE string,
           lv_html            TYPE string,
           lv_status_code     TYPE i.
+
+    CASE server->request->get_header_field( 'X-sap-adt-sessiontype' ).
+      WHEN 'stateful'.
+        gv_stateful = abap_true.
+      WHEN 'stateless'.
+        gv_stateful = abap_false.
+    ENDCASE.
 
     lv_action = server->request->get_form_field( name = 'action' ).
 
@@ -83,6 +92,13 @@ CLASS ZCL_ARP_AGENT IMPLEMENTATION.
                 value = lo_adt_application->get_static_uri_path( ) ).
 
               lo_http_extension->handle_request( server ).
+
+              " default HTTP handler is stateless
+              IF gv_stateful = abap_true.
+                server->set_session_stateful( stateful = if_http_server=>co_enabled ).
+              ELSE.
+                server->set_session_stateful( stateful = if_http_server=>co_disabled ).
+              ENDIF.
             ENDIF.
           CATCH cx_root.
             server->response->set_status( code = 500 reason = 'ARP ADT dispatch failed' ).
